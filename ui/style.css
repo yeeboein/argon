@@ -17,7 +17,7 @@ button{cursor:pointer;border:0;background:none}
 #sidebar{width:292px;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;flex:none}
 .side-top{padding:16px 14px 6px}
 .brand{display:flex;align-items:center;gap:10px;font:600 21px var(--serif);letter-spacing:.2px;margin:2px 4px 16px}
-.logo{width:26px;height:26px;color:var(--accent2)}
+.logo{width:32px;height:32px;color:var(--accent2)}
 .btn-new{width:100%;display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:12px;background:linear-gradient(135deg,var(--accent),var(--accent-d));color:#fff;font-weight:600;box-shadow:0 4px 18px #7c3aed44}
 .btn-new:hover{filter:brightness(1.1)} .btn-new kbd{margin-left:auto;font:11px var(--sans);opacity:.7}
 .search{display:flex;align-items:center;gap:8px;margin:12px 0 4px;padding:0 10px;border-radius:10px;background:var(--surface);border:1px solid transparent;color:var(--muted)}
@@ -64,7 +64,7 @@ select option{background:#241f35}
 #stage{max-width:780px;margin:0 auto;padding:10px 0 30px}
 
 .welcome{text-align:center;padding-top:15vh}
-.welcome .big{width:46px;height:46px;color:var(--accent2);margin-bottom:10px}
+.welcome .big{width:72px;height:72px;color:var(--accent2);margin-bottom:10px}
 .welcome h1{font:500 38px var(--serif);margin:0 0 6px;letter-spacing:.2px}
 .welcome p{color:var(--muted);margin:0 0 26px}
 .sugg{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
