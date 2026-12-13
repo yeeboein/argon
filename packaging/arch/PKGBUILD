@@ -1,0 +1,37 @@
+# Maintainer: yeeboein
+# Build from this checkout:   cd packaging/arch && makepkg -si
+# (For the AUR, replace the local-source logic below with a git/tarball `source=()` entry.)
+pkgname=argon
+pkgver=0.2.0
+pkgrel=1
+pkgdesc='Sleek desktop client for Claude, Gemini and GPT using your own logins (no API keys)'
+url='https://github.com/yeeboein/argon'
+arch=('x86_64' 'aarch64')
+license=('MIT')
+depends=('webkit2gtk-4.1' 'gtk3' 'libsoup3' 'openssl' 'git' 'glib2' 'cairo' 'gdk-pixbuf2' 'pango')
+makedepends=('rust' 'cargo' 'pkgconf')
+optdepends=('nodejs: install the Claude / Gemini / GPT command-line tools'
+            'npm: install the Claude / Gemini / GPT command-line tools'
+            'uv: run Python-based MCP servers (Blender, FreeCAD, git, fetch…)'
+            'code: open projects in VS Code (also works with code-oss / vscodium)'
+            'xdg-utils: open links and files')
+options=('!lto')
+_src="$startdir/../.."
+
+prepare() {
+  cd "$_src"
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$_src"
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo build --release --frozen
+}
+
+package() {
+  install -Dm755 "$srcdir/target/release/argon" "$pkgdir/usr/bin/argon"
+  install -Dm644 "$_src/packaging/argon.desktop" "$pkgdir/usr/share/applications/argon.desktop"
+  install -Dm644 "$_src/icons/icon.png" "$pkgdir/usr/share/icons/hicolor/512x512/apps/argon.png"
+  install -Dm644 "$_src/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

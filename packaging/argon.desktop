@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Argon
+GenericName=AI Assistant
+Comment=Claude, Gemini and GPT in one desktop app, using your own logins
+Exec=argon
+Icon=argon
+Terminal=false
+Categories=Development;Utility;
+Keywords=AI;Claude;Gemini;GPT;ChatGPT;Chat;Code;
+StartupWMClass=argon

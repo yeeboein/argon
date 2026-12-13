@@ -1,0 +1,5 @@
+target/
+dist/
+gen/
+previews/
+*.log
