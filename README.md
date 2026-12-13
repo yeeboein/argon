@@ -5,7 +5,7 @@ No API keys: each assistant runs through its official CLI using your own login.
 **Argon Chat** for conversation, **Argon Code** for projects, plus a plugin store,
 MCP servers, Blender/Godot/FreeCAD/VS Code/Roblox connections, an in-app browser and Claude artifacts.
 
-<p align="center"><img src="docs/logo.png" width="120" alt="Argon logo: a happy robot in a UFO"></p>
+<p align="center"><img src="docs/logo.png" width="120" alt="Argon logo"></p>
 
 ![Argon Code](docs/screenshots/chat.png)
 
