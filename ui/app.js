@@ -65,7 +65,9 @@ function dialog(title, msg, value, okLabel = 'OK') {
   }));
 }
 const ago = t => { const s = Date.now() / 1000 - t; return s < 86400 ? 'Today' : s < 172800 ? 'Yesterday' : s < 604800 ? 'This week' : 'Older'; };
-const base = p => p.split('/').filter(Boolean).pop() || '/';
+const base = p => p.split(/[\\/]/).filter(Boolean).pop() || p;
+const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform), MOD = IS_MAC ? '⌘' : 'Ctrl';
+const isAbs = p => /^(\/|[A-Za-z]:[\\/])/.test(p);
 
 /* ───────── sidebar ───────── */
 function renderSidebar() {
@@ -167,7 +169,7 @@ function renderStage() {
       case 'user': return `<div class="row user"><div class="bubble">${esc(m.text)}</div></div>`;
       case 'assistant': return `<div class="row asst">${SPARK}<div class="prose">${md(m.text)}</div></div>`;
       case 'tool': {
-        const pv = m.text.startsWith('/') ? `<span class="pv" data-preview="${esc(m.text)}">Preview</span>` : '';
+        const pv = isAbs(m.text) ? `<span class="pv" data-preview="${esc(m.text)}">Preview</span>` : '';
         return `<details class="tool" data-i="${i}" ${S.openTools.has(i) ? 'open' : ''}><summary><span class="tn">${esc(m.name)}</span><span class="ts">${esc(m.text)}</span>${pv}</summary><pre>${esc(m.result ?? 'running…')}</pre></details>`;
       }
       case 'info': return `<div class="info">${esc(m.text)}</div>`;
@@ -241,6 +243,7 @@ async function startLogin(id) {
 function normUrl(v) {
   v = v.trim(); if (!v) return null;
   if (/^(https?|file):\/\//i.test(v)) return v;
+  if (/^[A-Za-z]:[\\/]/.test(v)) return 'file:///' + encodeURI(v.replace(/\\/g, '/'));
   if (v.startsWith('/')) return 'file://' + encodeURI(v);
   if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(v)) return 'http://' + v;
   if (/^[\w-]+(\.[\w-]+)+(:\d+)?(\/.*)?$/.test(v)) return 'https://' + v;
@@ -514,13 +517,15 @@ $('#openFile').onclick = () => withBrowserHidden(async () => {
   if (f) setTimeout(() => openBrowser(f), 50);
 });
 addEventListener('keydown', e => {
-  if (!e.ctrlKey) { if (e.key === 'Escape') { closeMenus(); if (modal.open) closeModal(); } return; }
+  if (!(e.ctrlKey || (IS_MAC && e.metaKey))) { if (e.key === 'Escape') { closeMenus(); if (modal.open) closeModal(); } return; }
   const k = e.key.toLowerCase();
   if (k === 'b') { e.preventDefault(); $('#toggleBrowser').click(); }
   else if (k === 'n') { e.preventDefault(); newChatView(); }
   else if (k === 'k') { e.preventDefault(); $('#search').focus(); }
 });
 
+$('#newChat kbd').textContent = MOD + (IS_MAC ? '' : ' ') + 'N';
+$('#toggleBrowser').title = `Browser / preview (${MOD}+B)`;
 (async function init() {
   S.booting = true; renderStage();
   const i = await invoke('app_info');

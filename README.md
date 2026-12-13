@@ -1,6 +1,6 @@
 # Argon
 
-Sleek purple desktop app for **Claude, Gemini and GPT** on Linux (Rust + Tauri).
+Sleek purple desktop app for **Claude, Gemini and GPT** on **Linux** (primary target), **Windows** and **macOS** (Rust + Tauri).
 No API keys: each assistant runs through its official CLI using your own login.
 **Argon Chat** for conversation, **Argon Code** for projects, plus a plugin store,
 MCP servers, Blender/Godot/FreeCAD/VS Code/Roblox connections, an in-app browser and Claude artifacts.
@@ -29,7 +29,15 @@ Download the package for your distro from the [latest release](https://github.co
 `./install.sh --system` installs to `/usr/local`, `--clis` also installs the Claude/Gemini/GPT CLIs,
 `--uninstall` removes it. Pre-built packages live in `dist/` (with `SHA256SUMS`).
 
-Needs WebKitGTK **4.1** (Ubuntu 22.04+, Debian 12+, Fedora 36+, any current Arch). Works on X11 and Wayland.
+**Windows** (10/11): install the `.msi` or `-setup.exe` from the release page. Needs [Node.js](https://nodejs.org) to install the Claude/Gemini/GPT CLIs (`winget install OpenJS.NodeJS.LTS`), and Git for Windows to clone repos.
+The installers are unsigned, so SmartScreen shows "unknown publisher" — click *More info → Run anyway*.
+
+**macOS** (11+): open the `.dmg` (Apple silicon or Intel build) and drag Argon to Applications. The app is unsigned, so the first launch needs *right-click → Open*
+(or `xattr -cr /Applications/Argon.app`). CLIs: `brew install node`, then use the in-app **Install for me** button.
+
+> Linux is the best-tested platform. The Windows and macOS builds are produced by CI (`.github/workflows/release.yml`) and are less tested.
+
+Linux needs WebKitGTK **4.1** (Ubuntu 22.04+, Debian 12+, Fedora 36+, any current Arch). Works on X11 and Wayland.
 Native packages are preferred on Arch; the AppImage is a fallback.
 
 ## First run
@@ -43,7 +51,9 @@ in the usual places are found even when launched from the app menu.
 
 ## Build packages yourself
     cargo install tauri-cli --version "^2" --locked
-    cargo tauri build      # → target/release/bundle/{deb,rpm,appimage}
+    cargo tauri build      # Linux: target/release/bundle/{deb,rpm,appimage} · Windows: {msi,nsis} · macOS: {dmg,macos}
+
+Windows/macOS need the usual Tauri prerequisites (MSVC build tools + WebView2 / Xcode command line tools).
 
 Build deps — Arch: `webkit2gtk-4.1 gtk3 libsoup3 openssl librsvg base-devel` ·
 Debian/Ubuntu: `libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libssl-dev librsvg2-dev build-essential` ·

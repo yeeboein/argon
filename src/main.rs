@@ -8,13 +8,13 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, Url, WebviewBuilder, WebviewUrl};
 
 // ───────────────────────── data model ─────────────────────────
@@ -90,7 +90,7 @@ fn trunc(s: &str, n: usize) -> String {
     }
 }
 fn home() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into()))
+    PathBuf::from(std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| "/".into()))
 }
 
 // ───────────────────────── providers ─────────────────────────
@@ -113,14 +113,14 @@ fn installed(b: &str) -> bool {
 
 fn logged_in(p: &str) -> bool {
     match p {
-        "claude" => Command::new("claude")
+        "claude" => pcmd("claude")
             .args(["auth", "status", "--json"])
             .output()
             .ok()
             .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
             .and_then(|v| v["loggedIn"].as_bool())
             .unwrap_or(false),
-        "gpt" => Command::new("codex")
+        "gpt" => pcmd("codex")
             .args(["login", "status"])
             .output()
             .map(|o| o.status.success())
@@ -138,7 +138,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 #[tauri::command]
 async fn app_info(store: S<'_>) -> Result<Value, String> {
     let demo = store.demo;
-    let user = std::env::var("USER").or_else(|_| std::env::var("LOGNAME")).unwrap_or_else(|_| "you".into());
+    let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).or_else(|_| std::env::var("LOGNAME")).unwrap_or_else(|_| "you".into());
     // The three providers are probed in parallel so start-up stays fast.
     let list = blocking(move || {
         thread::scope(|sc| {
@@ -167,6 +167,19 @@ async fn auth_status(store: S<'_>, provider: String) -> Result<bool, String> {
     Ok(blocking(move || logged_in(&provider)).await)
 }
 
+#[cfg(target_os = "macos")]
+fn open_terminal(cmd: &str) -> bool {
+    pcmd("osascript")
+        .args(["-e", &format!("tell application \"Terminal\" to do script \"{cmd}\""), "-e", "tell application \"Terminal\" to activate"])
+        .spawn()
+        .is_ok()
+}
+#[cfg(windows)]
+fn open_terminal(cmd: &str) -> bool {
+    // `start` opens a new console window that stays open after the tool exits.
+    Command::new("cmd").args(["/C", "start", "Argon", "cmd", "/K", cmd]).spawn().is_ok()
+}
+#[cfg(all(unix, not(target_os = "macos")))]
 fn open_terminal(cmd: &str) -> bool {
     let tries: Vec<(&str, Vec<&str>)> = vec![
         ("xdg-terminal-exec", vec![cmd]),
@@ -184,7 +197,7 @@ fn open_terminal(cmd: &str) -> bool {
         ("lxterminal", vec!["-e", cmd]),
         ("xterm", vec!["-e", cmd]),
     ];
-    tries.iter().any(|(t, a)| Command::new(t).args(a).spawn().is_ok())
+    tries.iter().any(|(t, a)| pcmd(t).args(a).spawn().is_ok())
 }
 
 #[tauri::command]
@@ -202,7 +215,7 @@ async fn login(app: AppHandle, provider: String) -> Result<String, String> {
             "Open a terminal, run `gemini`, choose “Login with Google”, then come back here.".into()
         });
     }
-    let mut child = Command::new(b)
+    let mut child = pcmd(b)
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -238,10 +251,13 @@ async fn install_cli(provider: String) -> Result<String, String> {
     };
     blocking(move || {
         if !has_bin("npm") {
-            return Err("npm was not found. Install Node.js first (Ubuntu/Debian: sudo apt install nodejs npm · Arch: sudo pacman -S nodejs npm · Fedora: sudo dnf install nodejs npm).".into());
+            let hint = if cfg!(windows) { "winget install OpenJS.NodeJS.LTS" } else if cfg!(target_os = "macos") { "brew install node" } else { "Ubuntu/Debian: sudo apt install nodejs npm · Arch: sudo pacman -S nodejs npm · Fedora: sudo dnf install nodejs npm" };
+            return Err(format!("npm was not found. Install Node.js first ({hint})."));
         }
-        let prefix = home().join(".local");
-        let (ok, o, e) = run("npm", &["install", "-g", "--prefix", &prefix.to_string_lossy(), pkg], 600, None);
+        // Linux/macOS: into ~/.local (no root). Windows: npm's default per-user global folder (%APPDATA%\\npm).
+        let prefix = home().join(".local").to_string_lossy().to_string();
+        let args: Vec<&str> = if cfg!(windows) { vec!["install", "-g", pkg] } else { vec!["install", "-g", "--prefix", &prefix, pkg] };
+        let (ok, o, e) = run("npm", &args, 600, None);
         outcome(ok, o, e)
     })
     .await
@@ -250,8 +266,8 @@ async fn install_cli(provider: String) -> Result<String, String> {
 #[tauri::command]
 async fn logout(provider: String) -> Result<(), String> {
     blocking(move || match provider.as_str() {
-        "claude" => { let _ = Command::new("claude").args(["auth", "logout"]).output(); }
-        "gpt" => { let _ = Command::new("codex").arg("logout").output(); }
+        "claude" => { let _ = pcmd("claude").args(["auth", "logout"]).output(); }
+        "gpt" => { let _ = pcmd("codex").arg("logout").output(); }
         "gemini" => { let _ = std::fs::remove_file(home().join(".gemini/oauth_creds.json")); }
         _ => {}
     })
@@ -539,7 +555,7 @@ async fn send_message(
         for a in &attachments {
             full.push_str(&format!("@{a}\n"));
         }
-        shown.push_str(&format!("\n\n📎 {}", attachments.iter().map(|a| a.rsplit('/').next().unwrap_or(a).to_string()).collect::<Vec<_>>().join(", ")));
+        shown.push_str(&format!("\n\n📎 {}", attachments.iter().map(|a| std::path::Path::new(a).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| a.clone())).collect::<Vec<_>>().join(", ")));
     }
     if !ctx_text.is_empty() {
         full = format!("Below is the earlier conversation, for context (it may have been with a different AI). Continue it naturally.\n\n<conversation>\n{ctx_text}\n</conversation>\n\nNew message from the user:\n{full}");
@@ -548,7 +564,7 @@ async fn send_message(
     if kind == "chat" && provider != "claude" {
         full = format!("[Plain chat mode: answer directly in text. Do not run commands or edit files.]\n\n{full}");
     }
-    let mut cmd = Command::new(b);
+    let mut cmd = pcmd(b);
     let mut stdin_prompt = true;
     match provider.as_str() {
         "claude" => {
@@ -753,17 +769,37 @@ fn strip_ansi(s: &str) -> String {
     }
     out
 }
-/// Runs a CLI with a hard timeout (coreutils `timeout`). Returns (success, stdout, stderr).
+/// Runs a CLI with a hard timeout (no dependency on coreutils `timeout`, so it works on macOS/Windows too).
+/// Returns (success, stdout, stderr).
 fn run(bin: &str, args: &[&str], secs: u32, cwd: Option<&str>) -> (bool, String, String) {
-    let mut c = Command::new("timeout");
-    c.arg(secs.to_string()).arg(bin).args(args).stdin(Stdio::null());
+    let mut c = pcmd(bin);
+    c.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     if let Some(d) = cwd {
         c.current_dir(d);
     }
-    match c.output() {
-        Ok(o) => (o.status.success(), strip_ansi(&String::from_utf8_lossy(&o.stdout)), strip_ansi(&String::from_utf8_lossy(&o.stderr))),
-        Err(e) => (false, String::new(), e.to_string()),
+    let mut child = match c.spawn() {
+        Ok(ch) => ch,
+        Err(e) => return (false, String::new(), e.to_string()),
+    };
+    let (mut so, mut se) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    let t1 = thread::spawn(move || { let mut b = Vec::new(); let _ = so.read_to_end(&mut b); String::from_utf8_lossy(&b).to_string() });
+    let t2 = thread::spawn(move || { let mut b = Vec::new(); let _ = se.read_to_end(&mut b); String::from_utf8_lossy(&b).to_string() });
+    let deadline = Instant::now() + Duration::from_secs(secs as u64);
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) if Instant::now() >= deadline => { timed_out = true; let _ = child.kill(); let _ = child.wait(); break None; }
+            Ok(None) => thread::sleep(Duration::from_millis(40)),
+            Err(_) => break None,
+        }
+    };
+    let out = t1.join().unwrap_or_default();
+    let mut err = t2.join().unwrap_or_default();
+    if timed_out {
+        err.push_str("\n(timed out)");
     }
+    (status.map_or(false, |st| st.success()), strip_ansi(&out), strip_ansi(&err))
 }
 fn safe_arg(s: &str) -> Result<(), String> {
     if s.trim().is_empty() || s.starts_with('-') || s.chars().any(|c| c.is_control()) {
@@ -772,15 +808,52 @@ fn safe_arg(s: &str) -> Result<(), String> {
         Ok(())
     }
 }
-/// Instant PATH lookup (no process spawn).
+fn is_exec(p: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        p.is_file() && std::fs::metadata(p).map(|m| m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        p.is_file()
+    }
+}
+/// Instant PATH lookup (no process spawn). On Windows also tries .exe/.cmd/.bat (npm installs .cmd shims).
+fn find_bin(name: &str) -> Option<PathBuf> {
+    if name.contains('/') || name.contains('\\') {
+        let p = PathBuf::from(name);
+        return if is_exec(&p) { Some(p) } else { None };
+    }
+    let exts: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat", ".com"] } else { &[""] };
+    let paths = std::env::var_os("PATH")?;
+    for d in std::env::split_paths(&paths) {
+        for e in exts {
+            let f = d.join(format!("{name}{e}"));
+            if is_exec(&f) {
+                return Some(f);
+            }
+        }
+    }
+    None
+}
 fn has_bin(b: &str) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::env::var_os("PATH").map_or(false, |p| {
-        std::env::split_paths(&p).any(|d| {
-            let f = d.join(b);
-            f.is_file() && std::fs::metadata(&f).map(|m| m.permissions().mode() & 0o111 != 0).unwrap_or(false)
-        })
-    })
+    find_bin(b).is_some()
+}
+/// Builds a Command for a CLI: resolves the real file (Windows .cmd shims) and hides console windows.
+fn pcmd<S: AsRef<std::ffi::OsStr>>(prog: S) -> Command {
+    let name = prog.as_ref().to_string_lossy().to_string();
+    #[allow(unused_mut)]
+    let mut c = Command::new(find_bin(&name).unwrap_or_else(|| PathBuf::from(&name)));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    c
+}
+fn mac_app(name: &str) -> bool {
+    cfg!(target_os = "macos") && (std::path::Path::new(&format!("/Applications/{name}.app")).exists() || home().join(format!("Applications/{name}.app")).exists())
 }
 fn outcome(ok: bool, out: String, err: String) -> Result<String, String> {
     let t = trunc(format!("{out}\n{err}").trim(), 600);
@@ -936,10 +1009,10 @@ async fn mcp_remove(provider: String, name: String) -> Result<String, String> {
 #[tauri::command]
 async fn ide_status() -> Value {
     blocking(|| {
-        let vscode = ["code", "code-oss", "codium", "vscodium", "code-insiders"].iter().find(|b| has_bin(b)).map(|s| s.to_string());
+        let vscode = ["code", "code-oss", "codium", "vscodium", "code-insiders"].iter().find(|b| has_bin(b)).map(|s| s.to_string()).or_else(|| if mac_app("Visual Studio Code") { Some("code".to_string()) } else { None });
         let vinegar = has_bin("vinegar") || home().join(".var/app/org.vinegarhq.Vinegar").exists();
         json!({"vscode": vscode, "roblox_mcp": has_bin("rbx-studio-mcp"), "vinegar": vinegar, "git": has_bin("git"), "uvx": has_bin("uvx"), "npx": has_bin("npx"),
-            "blender": has_bin("blender"), "godot": has_bin("godot") || has_bin("godot4"), "freecad": has_bin("freecad") || has_bin("FreeCAD")})
+            "blender": has_bin("blender") || mac_app("Blender"), "godot": has_bin("godot") || has_bin("godot4") || mac_app("Godot"), "freecad": has_bin("freecad") || has_bin("FreeCAD") || mac_app("FreeCAD")})
     })
     .await
 }
@@ -949,9 +1022,12 @@ fn open_vscode(path: String) -> Result<(), String> {
         return Err("Folder does not exist".into());
     }
     for b in ["code", "code-oss", "codium", "vscodium", "code-insiders"] {
-        if Command::new(b).arg(&path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok() {
+        if pcmd(b).arg(&path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok() {
             return Ok(());
         }
+    }
+    if cfg!(target_os = "macos") && pcmd("open").args(["-a", "Visual Studio Code", &path]).status().map(|s| s.success()).unwrap_or(false) {
+        return Ok(());
     }
     Err("VS Code (`code`) was not found in your PATH".into())
 }
@@ -965,7 +1041,13 @@ fn open_app(app: String) -> Result<(), String> {
         _ => return Err("Unknown app".into()),
     };
     for b in cands {
-        if Command::new(b).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok() {
+        if pcmd(b).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok() {
+            return Ok(());
+        }
+    }
+    if cfg!(target_os = "macos") {
+        let n = match app.as_str() { "blender" => "Blender", "godot" => "Godot", _ => "FreeCAD" };
+        if pcmd("open").args(["-a", n]).status().map(|s| s.success()).unwrap_or(false) {
             return Ok(());
         }
     }
@@ -1065,32 +1147,54 @@ fn demo_chats() -> Vec<Chat> {
 /// Desktop launchers start apps with a minimal PATH, so tools installed via npm/nvm/cargo/pipx
 /// (claude, gemini, codex, uvx, code, blender…) would look "missing". Merge in the user's real PATH.
 fn fix_path() {
-    let mut parts: Vec<String> = std::env::var("PATH").unwrap_or_default().split(':').filter(|x| !x.is_empty()).map(String::from).collect();
+    let mut parts: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
     let h = home();
-    let mut extra: Vec<String> = ["/.local/bin", "/.npm-global/bin", "/.cargo/bin", "/.bun/bin", "/.volta/bin", "/go/bin"].iter().map(|d| format!("{}{}", h.display(), d)).collect();
-    extra.extend(["/usr/local/bin", "/usr/bin", "/bin", "/snap/bin", "/var/lib/flatpak/exports/bin"].iter().map(|s| s.to_string()));
-    // Ask the user's login shell (nvm and friends live in its rc files). Bounded to 4s.
-    if let Ok(sh) = std::env::var("SHELL") {
-        if sh.starts_with('/') && !sh.contains("nologin") {
-            if let Ok(o) = Command::new("timeout").args(["3", &sh, "-ilc", "printf '\\n__ARGON_PATH__%s' \"$PATH\""]).stdin(Stdio::null()).stderr(Stdio::null()).output() {
-                let out = String::from_utf8_lossy(&o.stdout);
-                if let Some(p) = out.rsplit("__ARGON_PATH__").next().filter(|_| out.contains("__ARGON_PATH__")) {
-                    extra.extend(p.trim().split(':').filter(|x| x.starts_with('/')).map(String::from));
+    let mut extra: Vec<PathBuf> = vec![];
+    #[cfg(not(windows))]
+    {
+        for d in [".local/bin", ".npm-global/bin", ".cargo/bin", ".bun/bin", ".volta/bin", "go/bin"] {
+            extra.push(h.join(d));
+        }
+        for d in ["/usr/local/bin", "/usr/bin", "/bin", "/snap/bin", "/var/lib/flatpak/exports/bin", "/opt/homebrew/bin", "/opt/homebrew/sbin"] {
+            extra.push(PathBuf::from(d));
+        }
+        // Ask the user's login shell (nvm and friends live in its rc files). Bounded to 3s.
+        if let Ok(sh) = std::env::var("SHELL") {
+            if sh.starts_with('/') && !sh.contains("nologin") {
+                let (_, out, _) = run(&sh, &["-ilc", "printf '\\n__ARGON_PATH__%s' \"$PATH\""], 3, None);
+                if out.contains("__ARGON_PATH__") {
+                    if let Some(p) = out.rsplit("__ARGON_PATH__").next() {
+                        extra.extend(p.trim().split(':').filter(|x| x.starts_with('/')).map(PathBuf::from));
+                    }
                 }
             }
         }
     }
+    #[cfg(windows)]
+    {
+        if let Some(a) = std::env::var_os("APPDATA") {
+            extra.push(PathBuf::from(a).join("npm"));
+        }
+        if let Some(l) = std::env::var_os("LOCALAPPDATA") {
+            extra.push(PathBuf::from(&l).join("Programs").join("Microsoft VS Code").join("bin"));
+        }
+        extra.push(h.join(".local").join("bin"));
+        extra.push(h.join(".cargo").join("bin"));
+    }
     for e in extra {
-        if !parts.contains(&e) && std::path::Path::new(&e).is_dir() {
+        if !parts.contains(&e) && e.is_dir() {
             parts.push(e);
         }
     }
-    std::env::set_var("PATH", parts.join(":"));
+    if let Ok(j) = std::env::join_paths(parts) {
+        std::env::set_var("PATH", j);
+    }
 }
 
 fn main() {
     fix_path();
     // Avoids blank/flickering windows with WebKitGTK on some NVIDIA/Mesa + Wayland setups (common on Arch).
+    #[cfg(target_os = "linux")]
     if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
